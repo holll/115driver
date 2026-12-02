@@ -29,6 +29,12 @@ var uploadCmd = &cobra.Command{
 			return &exitError{code: output.ExitNotFound, msg: fmt.Sprintf("Remote directory not found: %s", remoteDir)}
 		}
 
+		deleteAfterUpload, _ := cmd.Flags().GetBool("delete-after-upload")
+		var cleanup *uploadCleanup
+		if deleteAfterUpload {
+			cleanup = &uploadCleanup{}
+		}
+
 		var (
 			filesUploaded  int
 			foldersCreated int
@@ -36,7 +42,18 @@ var uploadCmd = &cobra.Command{
 			errors         []string
 		)
 		for _, localPath := range localPaths {
-			info, err := os.Stat(localPath)
+			stat, statPath := os.Stat, localPath
+			if cleanup != nil {
+				stat = os.Lstat
+				// 避免尾随分隔符让 Lstat 跟随目录符号链接。
+				trimmed := strings.TrimRightFunc(localPath, func(r rune) bool {
+					return r == '/' || (r == '\\' && os.IsPathSeparator('\\'))
+				})
+				if trimmed != filepath.VolumeName(localPath) {
+					statPath = trimmed
+				}
+			}
+			info, err := stat(statPath)
 			if err != nil {
 				if os.IsNotExist(err) {
 					errors = append(errors, fmt.Sprintf("local path does not exist: %q", localPath))
@@ -47,7 +64,7 @@ var uploadCmd = &cobra.Command{
 			}
 
 			if info.IsDir() {
-				summary, uerr := uploadFolder(localPath, dirID, client)
+				summary, uerr := uploadFolder(localPath, dirID, client, cleanup)
 				if uerr != nil {
 					errors = append(errors, uerr.Error())
 					continue
@@ -62,7 +79,11 @@ var uploadCmd = &cobra.Command{
 				continue
 			}
 
-			ok, err := uploadSingleFile(client, localPath, info.Size(), dirID, remoteDir)
+			if cleanup != nil && !info.Mode().IsRegular() {
+				filesSkipped++
+				continue
+			}
+			ok, err := uploadSingleFile(client, localPath, dirID, remoteDir, cleanup)
 			if err != nil {
 				errors = append(errors, fmt.Sprintf("upload %s: %v", localPath, err))
 				continue
@@ -78,13 +99,27 @@ var uploadCmd = &cobra.Command{
 			"folders_created": foldersCreated,
 			"files_skipped":   filesSkipped,
 		}
-		if len(errors) > 0 {
-			if !jsonOutput {
-				return &exitError{code: output.ExitError, msg: strings.Join(errors, "\n       ")}
+		var cleanupErrors []string
+		if cleanup != nil {
+			result["files_deleted"] = cleanup.deleted
+			cleanupErrors = cleanup.errors
+			if len(cleanupErrors) > 0 {
+				result["cleanup_errors"] = cleanupErrors
 			}
-			result["errors"] = errors
-			errMsg := fmt.Sprintf("%d of %d source(s) failed", len(errors), len(localPaths))
-			return &exitError{code: output.ExitError, msg: errMsg, data: result}
+		}
+		if len(errors) > 0 || len(cleanupErrors) > 0 {
+			if !jsonOutput {
+				return &exitError{code: output.ExitError, msg: strings.Join(append(errors, cleanupErrors...), "\n       ")}
+			}
+			var messages []string
+			if len(errors) > 0 {
+				result["errors"] = errors
+				messages = append(messages, fmt.Sprintf("%d upload error(s)", len(errors)))
+			}
+			if len(cleanupErrors) > 0 {
+				messages = append(messages, fmt.Sprintf("%d local deletion error(s) after successful upload", len(cleanupErrors)))
+			}
+			return &exitError{code: output.ExitError, msg: strings.Join(messages, "; "), data: result}
 		}
 		printer.PrintSuccess(result)
 		if !jsonOutput {
@@ -94,16 +129,24 @@ var uploadCmd = &cobra.Command{
 	},
 }
 
-// uploadSingleFile uploads one local file into dirID, rendering a two-stage
-// progress bar (SHA1 digest, then OSS transfer) on a terminal. It returns
-// whether the upload succeeded.
-func uploadSingleFile(client *driver.Pan115Client, localPath string, size int64, dirID, remoteDir string) (bool, error) {
+type singleFileUploadClient interface {
+	RapidUploadOrByOSSWithProgress(dirID, fileName string, fileSize int64, r io.ReadSeeker, progress *driver.UploadProgressCallbacks) error
+	RapidUploadOrByMultipartWithCallbacks(dirID, fileName string, fileSize int64, r *os.File, progress *driver.UploadMultipartProgressCallbacks, opts ...driver.UploadMultipartOption) error
+}
+
+// uploadSingleFile 上传单个文件，并在终端显示 SHA1 和传输进度。
+func uploadSingleFile(client singleFileUploadClient, localPath, dirID, remoteDir string, cleanup *uploadCleanup) (uploaded bool, err error) {
 	f, err := os.Open(localPath)
 	if err != nil {
 		return false, fmt.Errorf("cannot open local file: %w", err)
 	}
-	defer f.Close()
+	info, err := f.Stat()
+	defer func() { cleanup.finish(f, info, uploaded) }()
+	if err != nil {
+		return false, fmt.Errorf("cannot stat local file: %w", err)
+	}
 
+	size := info.Size()
 	fileName := filepath.Base(localPath)
 
 	if !jsonOutput {
@@ -174,7 +217,42 @@ func uploadSingleFile(client *driver.Pan115Client, localPath string, size int64,
 }
 
 func init() {
+	uploadCmd.Flags().Bool("delete-after-upload", false, "Delete each local regular file after a successful upload (keeps directories and symlinks)")
 	rootCmd.AddCommand(uploadCmd)
+}
+
+type uploadCleanup struct {
+	deleted int
+	errors  []string
+}
+
+func (c *uploadCleanup) finish(f *os.File, uploadedInfo os.FileInfo, uploaded bool) {
+	err := f.Close()
+	if c == nil || !uploaded {
+		return
+	}
+
+	localPath := f.Name()
+	if err == nil {
+		var current os.FileInfo
+		current, err = os.Lstat(localPath)
+		if err == nil {
+			if !current.Mode().IsRegular() || !os.SameFile(uploadedInfo, current) ||
+				uploadedInfo.Size() != current.Size() || !uploadedInfo.ModTime().Equal(current.ModTime()) {
+				err = fmt.Errorf("local file changed during upload")
+			} else {
+				err = os.Remove(localPath)
+			}
+		}
+	}
+	if err != nil {
+		c.errors = append(c.errors, fmt.Sprintf("upload succeeded, but could not delete local file %q: %v", localPath, err))
+		return
+	}
+	c.deleted++
+	if !jsonOutput {
+		fmt.Printf("Deleted local file: %q\n", localPath)
+	}
 }
 
 // splitUploadArgs separates upload arguments into local sources and the final
@@ -205,7 +283,7 @@ type folderUploadSummary struct {
 // and uploading every regular file. Symlinks are skipped to avoid escaping the
 // local filesystem root or creating cycles. Root folder creation failures are
 // returned as the error; per-file/per-folder failures are collected in summary.
-func uploadFolder(localPath, dirID string, client uploadFolderClient) (folderUploadSummary, error) {
+func uploadFolder(localPath, dirID string, client uploadFolderClient, cleanup *uploadCleanup) (folderUploadSummary, error) {
 	var summary folderUploadSummary
 
 	folderName := filepath.Base(localPath)
@@ -214,11 +292,11 @@ func uploadFolder(localPath, dirID string, client uploadFolderClient) (folderUpl
 		return summary, fmt.Errorf("create remote folder %q: %w", folderName, err)
 	}
 
-	walkFolder(localPath, newDirID, client, &summary)
+	walkFolder(localPath, newDirID, client, &summary, cleanup)
 	return summary, nil
 }
 
-func walkFolder(localDir, dirID string, client uploadFolderClient, summary *folderUploadSummary) {
+func walkFolder(localDir, dirID string, client uploadFolderClient, summary *folderUploadSummary, cleanup *uploadCleanup) {
 	entries, err := os.ReadDir(localDir)
 	if err != nil {
 		summary.errors = append(summary.errors, fmt.Sprintf("read directory %s: %v", localDir, err))
@@ -236,11 +314,11 @@ func walkFolder(localDir, dirID string, client uploadFolderClient, summary *fold
 				continue
 			}
 			summary.foldersCreated++
-			walkFolder(childPath, childID, client, summary)
+			walkFolder(childPath, childID, client, summary, cleanup)
 			continue
 		}
 		if entry.Type().IsRegular() {
-			uploadLocalFile(client, childPath, dirID, summary, &folderUploadProgress{})
+			uploadLocalFile(client, childPath, dirID, summary, &folderUploadProgress{}, cleanup)
 			continue
 		}
 		// socket/FIFO/device entries cannot be uploaded; count them so users
@@ -252,15 +330,15 @@ func walkFolder(localDir, dirID string, client uploadFolderClient, summary *fold
 // uploadLocalFile opens and uploads a single file into the remote directory,
 // recording any failure in summary so the surrounding folder upload continues.
 // progress, when non-nil, receives per-file lifecycle events for terminal UX.
-func uploadLocalFile(client uploadFolderClient, localPath, dirID string, summary *folderUploadSummary, progress *folderUploadProgress) {
+func uploadLocalFile(client uploadFolderClient, localPath, dirID string, summary *folderUploadSummary, progress *folderUploadProgress, cleanup *uploadCleanup) {
 	f, err := os.Open(localPath)
 	if err != nil {
 		summary.errors = append(summary.errors, fmt.Sprintf("open %s: %v", localPath, err))
 		return
 	}
-	defer f.Close()
-
 	info, err := f.Stat()
+	uploaded := false
+	defer func() { cleanup.finish(f, info, uploaded) }()
 	if err != nil {
 		summary.errors = append(summary.errors, fmt.Sprintf("stat %s: %v", localPath, err))
 		return
@@ -288,6 +366,7 @@ func uploadLocalFile(client uploadFolderClient, localPath, dirID string, summary
 		return
 	}
 	summary.filesUploaded++
+	uploaded = true
 }
 
 // folderUploadProgress renders lightweight per-file feedback during a folder

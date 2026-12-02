@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ type fakeCLIUploadClient struct {
 	uploadCalls []cliUploadCall
 	failUploads map[string]bool
 	failRoot    bool
+	onUpload    func(string)
 }
 
 func (f *fakeCLIUploadClient) Mkdir(parentID, name string) (string, error) {
@@ -46,7 +48,14 @@ func (f *fakeCLIUploadClient) RapidUploadOrByMultipartWithProgress(dirID, fileNa
 }
 
 func (f *fakeCLIUploadClient) RapidUploadOrByMultipartWithCallbacks(dirID, fileName string, fileSize int64, r *os.File, progress *driver.UploadMultipartProgressCallbacks, opts ...driver.UploadMultipartOption) error {
+	return f.RapidUploadOrByOSSWithProgress(dirID, fileName, fileSize, r, nil)
+}
+
+func (f *fakeCLIUploadClient) RapidUploadOrByOSSWithProgress(dirID, fileName string, fileSize int64, _ io.ReadSeeker, _ *driver.UploadProgressCallbacks) error {
 	f.uploadCalls = append(f.uploadCalls, cliUploadCall{dirID, fileName, fileSize})
+	if f.onUpload != nil {
+		f.onUpload(fileName)
+	}
 	if f.failUploads[fileName] {
 		return errors.New("injected upload failure")
 	}
@@ -70,7 +79,7 @@ func TestCLIUploadFolderCreatesRemoteRootAndWalksTree(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(sub, "b.txt"), "b")
 
 	fake := &fakeCLIUploadClient{}
-	summary, err := uploadFolder(root, "0", fake)
+	summary, err := uploadFolder(root, "0", fake, nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -112,7 +121,7 @@ func TestCLIUploadFolderContinuesAfterFileError(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(root, "bad.txt"), "bad")
 
 	fake := &fakeCLIUploadClient{failUploads: map[string]bool{"bad.txt": true}}
-	summary, err := uploadFolder(root, "0", fake)
+	summary, err := uploadFolder(root, "0", fake, nil)
 	if err != nil {
 		t.Fatalf("expected no root error, got %v", err)
 	}
@@ -138,7 +147,8 @@ func TestCLIUploadFolderSkipsSymlinks(t *testing.T) {
 	}
 
 	fake := &fakeCLIUploadClient{}
-	summary, err := uploadFolder(root, "0", fake)
+	cleanup := &uploadCleanup{}
+	summary, err := uploadFolder(root, "0", fake, cleanup)
 	if err != nil {
 		t.Fatalf("expected no root error, got %v", err)
 	}
@@ -146,8 +156,98 @@ func TestCLIUploadFolderSkipsSymlinks(t *testing.T) {
 	if len(fake.uploadCalls) != 1 || fake.uploadCalls[0].fileName != "real.txt" {
 		t.Fatalf("expected symlink to be skipped, got %+v", fake.uploadCalls)
 	}
-	if summary.filesUploaded != 1 {
-		t.Fatalf("expected 1 uploaded file, got %d", summary.filesUploaded)
+	if summary.filesUploaded != 1 || cleanup.deleted != 1 || len(cleanup.errors) != 0 {
+		t.Fatalf("expected 1 uploaded and deleted file, got upload=%+v, cleanup=%+v", summary, cleanup)
+	}
+	if target, err := os.Readlink(filepath.Join(root, "link.txt")); err != nil || target != outside {
+		t.Errorf("expected symlink to be preserved, got target=%q, err=%v", target, err)
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != "outside" {
+		t.Errorf("expected symlink target to be preserved, got %q, err=%v", got, err)
+	}
+}
+
+func TestUploadDeletesOnlyConfirmedFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		enabled bool
+		fails   bool
+		deleted bool
+	}{
+		{name: "disabled"},
+		{name: "success", enabled: true, deleted: true},
+		{name: "failure", enabled: true, fails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			localPath := filepath.Join(t.TempDir(), "file.txt")
+			writeCLITestFile(t, localPath, "content")
+			fake := &fakeCLIUploadClient{failUploads: map[string]bool{"file.txt": tt.fails}}
+			var cleanup *uploadCleanup
+			if tt.enabled {
+				cleanup = &uploadCleanup{}
+			}
+			ok, err := uploadSingleFile(fake, localPath, "0", "/", cleanup)
+			if ok == tt.fails || (err != nil) != tt.fails {
+				t.Fatalf("uploaded=%v, err=%v", ok, err)
+			}
+			_, err = os.Stat(localPath)
+			if tt.deleted && !os.IsNotExist(err) || !tt.deleted && err != nil {
+				t.Fatalf("want deleted=%v, stat error=%v", tt.deleted, err)
+			}
+			if tt.enabled && (len(cleanup.errors) != 0 || (cleanup.deleted == 1) != tt.deleted) {
+				t.Fatalf("unexpected cleanup: %+v", cleanup)
+			}
+		})
+	}
+}
+
+func TestUploadFolderDeletesEachSuccessBeforeUploadingNextFile(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first, second := filepath.Join(root, "a.txt"), filepath.Join(sub, "b.txt")
+	writeCLITestFile(t, first, "a")
+	writeCLITestFile(t, second, "b")
+	fake := &fakeCLIUploadClient{
+		failUploads: map[string]bool{"b.txt": true},
+		onUpload: func(name string) {
+			if name == "b.txt" {
+				if _, err := os.Stat(first); !os.IsNotExist(err) {
+					t.Fatalf("first file should already be deleted: %v", err)
+				}
+			}
+		},
+	}
+	cleanup := &uploadCleanup{}
+	summary, err := uploadFolder(root, "0", fake, cleanup)
+	if err != nil || summary.filesUploaded != 1 || len(summary.errors) != 1 || cleanup.deleted != 1 || len(cleanup.errors) != 0 {
+		t.Fatalf("upload=%+v, cleanup=%+v, err=%v", summary, cleanup, err)
+	}
+	for _, path := range []string{root, sub, second} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("path should be kept: %v", err)
+		}
+	}
+}
+
+func TestUploadPreservesFileChangedDuringUpload(t *testing.T) {
+	localPath := filepath.Join(t.TempDir(), "changed.txt")
+	writeCLITestFile(t, localPath, "old")
+	fake := &fakeCLIUploadClient{onUpload: func(string) {
+		writeCLITestFile(t, localPath, "updated content")
+	}}
+	cleanup := &uploadCleanup{}
+	ok, err := uploadSingleFile(fake, localPath, "0", "/", cleanup)
+	if !ok || err != nil || cleanup.deleted != 0 || len(cleanup.errors) != 1 {
+		t.Fatalf("uploaded=%v, cleanup=%+v, err=%v", ok, cleanup, err)
+	}
+	if !strings.Contains(cleanup.errors[0], "local file changed during upload") {
+		t.Errorf("unexpected cleanup error: %s", cleanup.errors[0])
+	}
+	if got, err := os.ReadFile(localPath); err != nil || string(got) != "updated content" {
+		t.Errorf("updated file must be kept, got %q, err=%v", got, err)
 	}
 }
 
@@ -233,7 +333,7 @@ func TestCLIUploadFolderRootMkdirFailureReturnsError(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(root, "a.txt"), "a")
 
 	fake := &fakeCLIUploadClient{failRoot: true}
-	if _, err := uploadFolder(root, "0", fake); err == nil {
+	if _, err := uploadFolder(root, "0", fake, nil); err == nil {
 		t.Fatal("expected error from failed root mkdir")
 	}
 	if len(fake.uploadCalls) != 0 {
