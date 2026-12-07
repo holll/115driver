@@ -12,6 +12,7 @@ import (
 	"github.com/SheltonZhu/115driver/cli/internal/output"
 	"github.com/SheltonZhu/115driver/cli/internal/resolver"
 	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/cheggaaa/pb/v3"
 	"github.com/spf13/cobra"
 )
 
@@ -163,7 +164,24 @@ func downloadFile(dlInfo *driver.DownloadInfo, localPath string) error {
 		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
 
-	return saveDownloadResponse(localPath, resp, 0)
+	var body io.Reader = resp.Body
+	if !jsonOutput {
+		total := resp.ContentLength
+		if total < 0 {
+			total = int64(dlInfo.FileSize)
+		}
+		if bar := output.CreateProgressBar(total); bar != nil {
+			defer bar.Finish()
+			bar.Set(pb.Bytes, true)
+			if total > 0 {
+				bar.SetTemplateString(`{{counters . }} {{bar . }} {{percent . }} {{speed . "%s/s" "? B/s" }}`)
+			} else {
+				bar.SetTemplateString(`{{counters . }} {{speed . "%s/s" "? B/s" }}`)
+			}
+			body = bar.NewProxyReader(body)
+		}
+	}
+	return saveDownloadResponse(localPath, body, 0)
 }
 
 func resolveDownloadTargetPath(localTarget, fileName string) string {
@@ -181,7 +199,7 @@ func validateDownloadTimeout(timeout time.Duration) error {
 	return nil
 }
 
-func saveDownloadResponse(localPath string, resp *http.Response, maxBytes int64) error {
+func saveDownloadResponse(localPath string, body io.Reader, maxBytes int64) error {
 	if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
 		return err
 	}
@@ -194,7 +212,7 @@ func saveDownloadResponse(localPath string, resp *http.Response, maxBytes int64)
 
 	var copyErr error
 	if maxBytes > 0 {
-		limited := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
+		limited := &io.LimitedReader{R: body, N: maxBytes + 1}
 		written, err := io.Copy(tmp, limited)
 		if err != nil {
 			copyErr = err
@@ -202,7 +220,7 @@ func saveDownloadResponse(localPath string, resp *http.Response, maxBytes int64)
 			copyErr = fmt.Errorf("download exceeds limit of %d bytes", maxBytes)
 		}
 	} else {
-		_, copyErr = io.Copy(tmp, resp.Body)
+		_, copyErr = io.Copy(tmp, body)
 	}
 	if copyErr != nil {
 		tmp.Close()

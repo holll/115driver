@@ -148,12 +148,7 @@ func TestSaveDownloadResponsePreservesExistingFileOnFailure(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader("new")),
-	}
-
-	if err := saveDownloadResponse(target, resp, 2); err == nil {
+	if err := saveDownloadResponse(target, strings.NewReader("new"), 2); err == nil {
 		t.Fatal("expected short write limit to fail")
 	}
 	got, err := os.ReadFile(target)
