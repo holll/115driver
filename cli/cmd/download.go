@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,7 +27,8 @@ var downloadCmd = &cobra.Command{
 	Use:   "download <remote_path> <local_path>",
 	Short: "Download a remote file or directory",
 	Args:  cobra.ExactArgs(2),
-	Long:  "Download a remote file or recursively download a directory. For a directory, local_path is the destination root.",
+	Long: "Download a remote file or recursively download a directory. For a directory, local_path is the destination root.\n" +
+		"Existing files are skipped only if their size and SHA1 match remote metadata.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		remotePath := args[0]
 		localTarget := args[1]
@@ -39,18 +43,19 @@ var downloadCmd = &cobra.Command{
 
 		if isDir {
 			localPath := filepath.Clean(localTarget)
-			count, size, err := downloadDirectory(client, fileID, localPath)
+			count, skipped, size, err := downloadDirectory(client, fileID, localPath)
 			if err != nil {
 				return &exitError{code: output.ExitError, msg: fmt.Sprintf("Directory download failed: %v", err)}
 			}
 			printer.PrintSuccess(map[string]interface{}{
-				"remote_path": remotePath,
-				"local_path":  localPath,
-				"file_count":  count,
-				"size":        size,
+				"remote_path":   remotePath,
+				"local_path":    localPath,
+				"file_count":    count,
+				"skipped_count": skipped,
+				"size":          size,
 			})
 			if !jsonOutput {
-				fmt.Printf("Download complete: %s (%d files)\n", localPath, count)
+				fmt.Printf("Download complete: %s (%d downloaded, %d skipped)\n", localPath, count, skipped)
 			}
 			return nil
 		}
@@ -67,16 +72,20 @@ var downloadCmd = &cobra.Command{
 
 		localPath := resolver.ResolveLocalDownloadPath(localTarget, dlInfo.FileName)
 
-		if err := transferDownload(dlInfo, localPath); err != nil {
-			return &exitError{code: output.ExitError, msg: fmt.Sprintf("Download failed: %v", err)}
+		skipped := skipVerifiedDownload(localPath, fileInfo.Size, fileInfo.Sha1)
+		if !skipped {
+			if err := transferDownload(dlInfo, localPath); err != nil {
+				return &exitError{code: output.ExitError, msg: fmt.Sprintf("Download failed: %v", err)}
+			}
 		}
 
 		printer.PrintSuccess(map[string]interface{}{
 			"remote_path": remotePath,
 			"local_path":  localPath,
 			"size":        int64(dlInfo.FileSize),
+			"skipped":     skipped,
 		})
-		if !jsonOutput {
+		if !jsonOutput && !skipped {
 			fmt.Printf("Download complete: %s\n", localPath)
 		}
 		return nil
@@ -88,7 +97,7 @@ type directoryDownloadClient interface {
 	Download(pickCode string) (*driver.DownloadInfo, error)
 }
 
-func downloadDirectory(c directoryDownloadClient, dirID, localDir string) (count int, size int64, err error) {
+func downloadDirectory(c directoryDownloadClient, dirID, localDir string) (count, skipped int, size int64, err error) {
 	info, err := os.Lstat(localDir)
 	if os.IsNotExist(err) {
 		err = os.MkdirAll(localDir, 0755)
@@ -96,40 +105,73 @@ func downloadDirectory(c directoryDownloadClient, dirID, localDir string) (count
 		err = fmt.Errorf("destination is not a directory")
 	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("%s: %w", localDir, err)
+		return 0, 0, 0, fmt.Errorf("%s: %w", localDir, err)
 	}
 
 	entries, err := c.List(dirID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list directory for %s: %w", localDir, err)
+		return 0, 0, 0, fmt.Errorf("list directory for %s: %w", localDir, err)
 	}
 	for _, entry := range *entries {
 		name := entry.Name
 		if name == "." || !filepath.IsLocal(name) || filepath.Base(name) != name ||
 			(os.PathSeparator == '\\' && (strings.Contains(name, ":") || strings.TrimRight(name, " .") != name)) {
-			return 0, 0, fmt.Errorf("invalid entry name %q in %s", name, localDir)
+			return 0, 0, 0, fmt.Errorf("invalid entry name %q in %s", name, localDir)
 		}
 		localPath := filepath.Join(localDir, name)
 		if entry.IsDirectory {
-			childCount, childSize, err := downloadDirectory(c, entry.FileID, localPath)
+			childCount, childSkipped, childSize, err := downloadDirectory(c, entry.FileID, localPath)
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, 0, err
 			}
 			count += childCount
+			skipped += childSkipped
 			size += childSize
+			continue
+		}
+		if skipVerifiedDownload(localPath, entry.Size, entry.Sha1) {
+			skipped++
 			continue
 		}
 		dlInfo, err := c.Download(entry.PickCode)
 		if err != nil {
-			return 0, 0, fmt.Errorf("get download URL for %s: %w", localPath, err)
+			return 0, 0, 0, fmt.Errorf("get download URL for %s: %w", localPath, err)
 		}
 		if err := transferDownload(dlInfo, localPath); err != nil {
-			return 0, 0, fmt.Errorf("%s: %w", localPath, err)
+			return 0, 0, 0, fmt.Errorf("%s: %w", localPath, err)
 		}
 		count++
 		size += int64(dlInfo.FileSize)
 	}
-	return count, size, nil
+	return count, skipped, size, nil
+}
+
+func skipVerifiedDownload(localPath string, size int64, sha string) bool {
+	if len(sha) != sha1.Size*2 {
+		return false
+	}
+	want, err := hex.DecodeString(sha)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(localPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return false
+	}
+	f, err := os.Open(localPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	hash := sha1.New()
+	n, err := io.Copy(hash, f)
+	if err != nil || n != size || !bytes.Equal(hash.Sum(nil), want) {
+		return false
+	}
+	if !jsonOutput {
+		fmt.Printf("Skipping %s (SHA1 matches)\n", localPath)
+	}
+	return true
 }
 
 func transferDownload(dlInfo *driver.DownloadInfo, localPath string) error {

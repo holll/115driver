@@ -105,9 +105,9 @@ func TestDownloadDirectoryPreservesTree(t *testing.T) {
 	}
 	target := filepath.Join(t.TempDir(), "destination")
 	for i := 0; i < 2; i++ {
-		count, size, err := downloadDirectory(c, "root", target)
-		if err != nil || count != 2 || size != 11 {
-			t.Fatalf("downloadDirectory: count=%d size=%d err=%v", count, size, err)
+		count, skipped, size, err := downloadDirectory(c, "root", target)
+		if err != nil || count != 2 || skipped != 0 || size != 11 {
+			t.Fatalf("downloadDirectory: count=%d skipped=%d size=%d err=%v", count, skipped, size, err)
 		}
 	}
 	for name, want := range map[string]string{"first.txt": "first", "sub/second.txt": "second"} {
@@ -121,7 +121,15 @@ func TestDownloadDirectoryPreservesTree(t *testing.T) {
 	}
 
 	c.entries["sub"][0].PickCode = "missing"
-	if _, _, err := downloadDirectory(c, "root", target); err == nil || !strings.Contains(err.Error(), "second.txt") {
+	c.entries["sub"][0].Size = 6
+	c.entries["sub"][0].Sha1 = "352F7829A2384B001CC12B0C2613C756454A1F6A"
+	count, skipped, size, err := downloadDirectory(c, "root", target)
+	if err != nil || count != 1 || skipped != 1 || size != 5 {
+		t.Fatalf("downloadDirectory: count=%d skipped=%d size=%d err=%v", count, skipped, size, err)
+	}
+
+	c.entries["sub"][0].Sha1 = "0000000000000000000000000000000000000000"
+	if _, _, _, err := downloadDirectory(c, "root", target); err == nil || !strings.Contains(err.Error(), "second.txt") {
 		t.Fatalf("expected error naming the failed file, got %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(target, "sub", "second.txt"))
@@ -135,7 +143,7 @@ func TestDownloadDirectoryRejectsInvalidEntryName(t *testing.T) {
 		"root": {{Name: "../outside", FileID: "outside", IsDirectory: true}},
 	}}
 	parent := t.TempDir()
-	if _, _, err := downloadDirectory(c, "root", filepath.Join(parent, "destination")); err == nil {
+	if _, _, _, err := downloadDirectory(c, "root", filepath.Join(parent, "destination")); err == nil {
 		t.Fatal("expected path traversal to be rejected")
 	}
 	if _, err := os.Lstat(filepath.Join(parent, "outside")); !os.IsNotExist(err) {
