@@ -3,11 +3,14 @@ package cmd
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SheltonZhu/115driver/pkg/driver"
 )
 
 func TestResolveDownloadTargetPath_UsesExplicitFilePath(t *testing.T) {
@@ -56,6 +59,87 @@ func TestValidateDownloadTimeoutRejectsNegativeTimeout(t *testing.T) {
 func TestValidateDownloadTimeoutAllowsZeroToDisableTimeout(t *testing.T) {
 	if err := validateDownloadTimeout(0); err != nil {
 		t.Fatalf("expected zero timeout to be accepted: %v", err)
+	}
+}
+
+type stubDirectoryDownloadClient struct {
+	entries map[string][]driver.File
+	url     string
+}
+
+func (c stubDirectoryDownloadClient) List(dirID string, _ ...driver.ListOption) (*[]driver.File, error) {
+	entries := c.entries[dirID]
+	return &entries, nil
+}
+
+func (c stubDirectoryDownloadClient) Download(pickCode string) (*driver.DownloadInfo, error) {
+	return &driver.DownloadInfo{
+		FileName: "api-name.txt",
+		FileSize: driver.StringInt64(len(pickCode)),
+		Url:      driver.FileDownloadUrl{Url: c.url + "/" + pickCode},
+	}, nil
+}
+
+func TestDownloadDirectoryPreservesTree(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, strings.TrimPrefix(r.URL.Path, "/"))
+	}))
+	defer server.Close()
+
+	c := stubDirectoryDownloadClient{
+		url: server.URL,
+		entries: map[string][]driver.File{
+			"root": {
+				{Name: "first.txt", PickCode: "first"},
+				{Name: "sub", FileID: "sub", IsDirectory: true},
+			},
+			"sub": {
+				{Name: "second.txt", PickCode: "second"},
+				{Name: "empty", FileID: "empty", IsDirectory: true},
+			},
+		},
+	}
+	target := filepath.Join(t.TempDir(), "destination")
+	for i := 0; i < 2; i++ {
+		count, size, err := downloadDirectory(c, "root", target)
+		if err != nil || count != 2 || size != 11 {
+			t.Fatalf("downloadDirectory: count=%d size=%d err=%v", count, size, err)
+		}
+	}
+	for name, want := range map[string]string{"first.txt": "first", "sub/second.txt": "second"} {
+		got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
+		if err != nil || string(got) != want {
+			t.Errorf("%s: got %q, err=%v, want %q", name, got, err, want)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(target, "sub", "empty")); err != nil || !info.IsDir() {
+		t.Fatalf("empty directory not preserved: %v", err)
+	}
+
+	c.entries["sub"][0].PickCode = "missing"
+	if _, _, err := downloadDirectory(c, "root", target); err == nil || !strings.Contains(err.Error(), "second.txt") {
+		t.Fatalf("expected error naming the failed file, got %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(target, "sub", "second.txt"))
+	if err != nil || string(got) != "second" {
+		t.Fatalf("failed download modified the existing file: %q, err=%v", got, err)
+	}
+}
+
+func TestDownloadDirectoryRejectsInvalidEntryName(t *testing.T) {
+	c := stubDirectoryDownloadClient{entries: map[string][]driver.File{
+		"root": {{Name: "../outside", FileID: "outside", IsDirectory: true}},
+	}}
+	parent := t.TempDir()
+	if _, _, err := downloadDirectory(c, "root", filepath.Join(parent, "destination")); err == nil {
+		t.Fatal("expected path traversal to be rejected")
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "outside")); !os.IsNotExist(err) {
+		t.Fatalf("outside directory was not left untouched: %v", err)
 	}
 }
 

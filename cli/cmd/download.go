@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/SheltonZhu/115driver/cli/internal/output"
@@ -20,8 +21,9 @@ var downloadTimeout = defaultDownloadTimeout
 
 var downloadCmd = &cobra.Command{
 	Use:   "download <remote_path> <local_path>",
-	Short: "Download a file from remote to a local directory or file path",
+	Short: "Download a remote file or directory",
 	Args:  cobra.ExactArgs(2),
+	Long:  "Download a remote file or recursively download a directory. For a directory, local_path is the destination root.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		remotePath := args[0]
 		localTarget := args[1]
@@ -29,17 +31,32 @@ var downloadCmd = &cobra.Command{
 			return &exitError{code: output.ExitArgs, msg: err.Error()}
 		}
 
-		fileID, _, err := resolver.ResolvePath(client, remotePath)
+		fileID, isDir, err := resolver.ResolvePath(client, remotePath)
 		if err != nil {
 			return &exitError{code: output.ExitNotFound, msg: err.Error()}
+		}
+
+		if isDir {
+			localPath := filepath.Clean(localTarget)
+			count, size, err := downloadDirectory(client, fileID, localPath)
+			if err != nil {
+				return &exitError{code: output.ExitError, msg: fmt.Sprintf("Directory download failed: %v", err)}
+			}
+			printer.PrintSuccess(map[string]interface{}{
+				"remote_path": remotePath,
+				"local_path":  localPath,
+				"file_count":  count,
+				"size":        size,
+			})
+			if !jsonOutput {
+				fmt.Printf("Download complete: %s (%d files)\n", localPath, count)
+			}
+			return nil
 		}
 
 		fileInfo, err := client.GetFile(fileID)
 		if err != nil {
 			return &exitError{code: output.ExitError, msg: err.Error()}
-		}
-		if fileInfo.IsDirectory {
-			return &exitError{code: output.ExitArgs, msg: "Cannot download a directory."}
 		}
 
 		dlInfo, err := client.Download(fileInfo.PickCode)
@@ -49,11 +66,7 @@ var downloadCmd = &cobra.Command{
 
 		localPath := resolver.ResolveLocalDownloadPath(localTarget, dlInfo.FileName)
 
-		if !jsonOutput {
-			fmt.Printf("Downloading %s (%s)...\n", dlInfo.FileName, output.FormatFileSize(int64(dlInfo.FileSize)))
-		}
-
-		if err := downloadFile(dlInfo, localPath); err != nil {
+		if err := transferDownload(dlInfo, localPath); err != nil {
 			return &exitError{code: output.ExitError, msg: fmt.Sprintf("Download failed: %v", err)}
 		}
 
@@ -67,6 +80,62 @@ var downloadCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+type directoryDownloadClient interface {
+	List(dirID string, opts ...driver.ListOption) (*[]driver.File, error)
+	Download(pickCode string) (*driver.DownloadInfo, error)
+}
+
+func downloadDirectory(c directoryDownloadClient, dirID, localDir string) (count int, size int64, err error) {
+	info, err := os.Lstat(localDir)
+	if os.IsNotExist(err) {
+		err = os.MkdirAll(localDir, 0755)
+	} else if err == nil && !info.IsDir() {
+		err = fmt.Errorf("destination is not a directory")
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", localDir, err)
+	}
+
+	entries, err := c.List(dirID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("list directory for %s: %w", localDir, err)
+	}
+	for _, entry := range *entries {
+		name := entry.Name
+		if name == "." || !filepath.IsLocal(name) || filepath.Base(name) != name ||
+			(os.PathSeparator == '\\' && (strings.Contains(name, ":") || strings.TrimRight(name, " .") != name)) {
+			return 0, 0, fmt.Errorf("invalid entry name %q in %s", name, localDir)
+		}
+		localPath := filepath.Join(localDir, name)
+		if entry.IsDirectory {
+			childCount, childSize, err := downloadDirectory(c, entry.FileID, localPath)
+			if err != nil {
+				return 0, 0, err
+			}
+			count += childCount
+			size += childSize
+			continue
+		}
+		dlInfo, err := c.Download(entry.PickCode)
+		if err != nil {
+			return 0, 0, fmt.Errorf("get download URL for %s: %w", localPath, err)
+		}
+		if err := transferDownload(dlInfo, localPath); err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", localPath, err)
+		}
+		count++
+		size += int64(dlInfo.FileSize)
+	}
+	return count, size, nil
+}
+
+func transferDownload(dlInfo *driver.DownloadInfo, localPath string) error {
+	if !jsonOutput {
+		fmt.Printf("Downloading %s (%s)...\n", dlInfo.FileName, output.FormatFileSize(int64(dlInfo.FileSize)))
+	}
+	return downloadFile(dlInfo, localPath)
 }
 
 func downloadFile(dlInfo *driver.DownloadInfo, localPath string) error {

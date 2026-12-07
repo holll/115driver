@@ -241,7 +241,8 @@ Additional env vars: `DRIVER115_CONFIG` (config path), `DRIVER115_PROFILE` (prof
 115driver upload /local/folder /remote/dir     # recursively uploads a directory tree
 115driver upload /dir/*.mp4 /remote/dir        # uploads multiple sources (files and/or folders)
 115driver download /remote/file /local/dir
-115driver download /remote/file /local/dir --timeout 6h  # default 2h, 0 disables timeout
+115driver download /remote/file /local/dir --timeout 6h  # default 2h per file, 0 disables timeout
+115driver download /remote/folder /local/folder         # 递归下载，/local/folder 是目标根目录
 
 # Search
 115driver search keyword
