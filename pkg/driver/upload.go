@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -17,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	hash "github.com/SheltonZhu/115driver/pkg/crypto"
-	cipher "github.com/SheltonZhu/115driver/pkg/crypto/ec115"
 	"github.com/aliyun/aliyun-oss-go-sdk/oss"
+	hash "github.com/holll/115driver/pkg/crypto"
+	cipher "github.com/holll/115driver/pkg/crypto/ec115"
 	"github.com/pkg/errors"
 )
 
@@ -168,6 +169,26 @@ func (c *Pan115Client) GetOSSEndpoint(enableInternalUpload bool) string {
 	return c.getOSSEndpoint(enableInternalUpload)
 }
 
+// WithUpload configures an operation-scoped client with a cancellation context
+// and a serialized cumulative payload counter. Hashing and repeated reads on
+// retries do not contribute. Either argument may be nil.
+func WithUpload(ctx context.Context, report func(int64)) Option {
+	return func(c *Pan115Client) {
+		if ctx != nil {
+			c.uploadCtx = ctx
+		}
+		c.uploadProgress = report
+	}
+}
+
+func (c *Pan115Client) ossClient(endpoint string, token *UploadOSSTokenResp, opts ...oss.ClientOption) (*oss.Client, error) {
+	hc := c.transferClient()
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// The Aliyun SDK defaults to plaintext for a bare endpoint.
+	endpoint = "https://" + strings.TrimPrefix(strings.TrimPrefix(endpoint, "http://"), "https://")
+	return oss.New(endpoint, token.AccessKeyID, token.AccessKeySecret, append(opts, oss.HTTPClient(hc))...)
+}
+
 // UploadByOSS use aliyun sdk to upload
 func (c *Pan115Client) UploadByOSS(params *UploadOSSParams, r io.Reader, dirID string) error {
 	return c.UploadByOSSWithProgress(params, r, dirID, nil)
@@ -176,11 +197,11 @@ func (c *Pan115Client) UploadByOSS(params *UploadOSSParams, r io.Reader, dirID s
 // UploadByOSSWithProgress is UploadByOSS with an optional progress callback
 // reporting bytes uploaded to OSS so far.
 func (c *Pan115Client) UploadByOSSWithProgress(params *UploadOSSParams, r io.Reader, dirID string, onProgress func(int64)) error {
-	ossToken, err := c.GetOSSToken()
+	ossToken, err := c.getOSSTokenWithContext(c.uploadCtx)
 	if err != nil {
 		return err
 	}
-	ossClient, err := oss.New(c.getOSSEndpoint(c.UseInternalUpload), ossToken.AccessKeyID, ossToken.AccessKeySecret)
+	ossClient, err := c.ossClient(c.getOSSEndpointWithContext(c.uploadCtx, c.UseInternalUpload), ossToken, oss.EnableCRC(true))
 	if err != nil {
 		return err
 	}
@@ -190,10 +211,14 @@ func (c *Pan115Client) UploadByOSSWithProgress(params *UploadOSSParams, r io.Rea
 	}
 
 	var bodyBytes []byte
-	if onProgress != nil {
-		r = &progressReader{r: r, onProgress: onProgress}
+	if onProgress == nil {
+		onProgress = c.uploadProgress
 	}
-	if err = bucket.PutObject(params.Object, r, append(OssOption(params, ossToken), oss.CallbackResult(&bodyBytes))...); err != nil {
+	opts := append(OssOption(params, ossToken), oss.CallbackResult(&bodyBytes), oss.WithContext(c.uploadCtx))
+	if onProgress != nil {
+		opts = append(opts, oss.Progress(&partProgress{mu: new(sync.Mutex), total: new(int64), report: onProgress}))
+	}
+	if err = bucket.PutObject(params.Object, r, opts...); err != nil {
 		return err
 	}
 
@@ -211,23 +236,6 @@ func (c *Pan115Client) UploadByOSSWithProgress(params *UploadOSSParams, r io.Rea
 		return ErrUploadFailed
 	}
 	return nil
-}
-
-// progressReader wraps a reader and reports the cumulative bytes read via
-// onProgress, used to surface OSS upload progress to callers.
-type progressReader struct {
-	r          io.Reader
-	onProgress func(n int64)
-	read       int64
-}
-
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.r.Read(b)
-	p.read += int64(n)
-	if p.onProgress != nil && n > 0 {
-		p.onProgress(p.read)
-	}
-	return n, err
 }
 
 func (c *Pan115Client) checkUploadStatus(dirID, sha1 string) error {
@@ -572,7 +580,7 @@ func (c *Pan115Client) UploadByMultipartWithProgress(params *UploadOSSParams, fi
 	if options.TokenRefreshTime <= 0 {
 		return fmt.Errorf("token refresh time must be positive")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), options.Timeout)
+	ctx, cancel := context.WithTimeout(c.uploadCtx, options.Timeout)
 	defer cancel()
 
 	if ossToken, err = c.getOSSTokenWithContext(ctx); err != nil {
@@ -583,10 +591,7 @@ func (c *Pan115Client) UploadByMultipartWithProgress(params *UploadOSSParams, fi
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if ossClient, err = oss.New(
-		endpoint,
-		ossToken.AccessKeyID,
-		ossToken.AccessKeySecret,
+	if ossClient, err = c.ossClient(endpoint, ossToken,
 		oss.SetCredentialsProvider(&ossTokenProvider{client: c}),
 		oss.EnableMD5(true),
 		oss.EnableCRC(true),
@@ -634,6 +639,28 @@ func (c *Pan115Client) UploadByMultipartWithProgress(params *UploadOSSParams, fi
 	return uploadResult.Err(string(bodyBytes))
 }
 
+// Keep one high-water mark per part across retries. OSS listeners see only
+// bytes read by the HTTP body, not the SDK's preliminary checksum pass.
+type partProgress struct {
+	mu     *sync.Mutex
+	total  *int64
+	peak   int64
+	report func(int64)
+}
+
+func (p *partProgress) ProgressChanged(e *oss.ProgressEvent) {
+	if e.EventType != oss.TransferDataEvent {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e.ConsumedBytes > p.peak {
+		*p.total += e.ConsumedBytes - p.peak
+		p.peak = e.ConsumedBytes
+		p.report(*p.total)
+	}
+}
+
 // uploadMultipartParts 在调用协程中收集进度，所有退出路径都取消并等待 worker。
 func (c *Pan115Client) uploadMultipartParts(ctx context.Context, bucket *oss.Bucket, params *UploadOSSParams, imur oss.InitiateMultipartUploadResult, f *os.File, chunks []oss.FileChunk, threads int, refreshTime time.Duration, onUploadedParts func(current, total int)) ([]oss.UploadPart, error) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -650,6 +677,8 @@ func (c *Pan115Client) uploadMultipartParts(ctx context.Context, bucket *oss.Buc
 	}
 	close(jobs)
 	results := make(chan partResult, threads)
+	var progressMu sync.Mutex
+	var total int64
 	var workers sync.WaitGroup
 	workers.Add(threads)
 	for i := 0; i < threads; i++ {
@@ -690,6 +719,10 @@ func (c *Pan115Client) uploadMultipartParts(ctx context.Context, bucket *oss.Buc
 				}
 				var part oss.UploadPart
 				var uploadErr error
+				partOpts := append(OssOption(params, nil), oss.WithContext(ctx))
+				if c.uploadProgress != nil {
+					partOpts = append(partOpts, oss.Progress(&partProgress{mu: &progressMu, total: &total, report: c.uploadProgress}))
+				}
 				for retry := 0; retry < 5; retry++ {
 					if retry > 0 {
 						timer := time.NewTimer(time.Duration(retry) * 2 * time.Second)
@@ -705,7 +738,7 @@ func (c *Pan115Client) uploadMultipartParts(ctx context.Context, bucket *oss.Buc
 						return
 					}
 					part, uploadErr = bucket.UploadPart(imur, bytes.NewReader(buf), chunk.Size, chunk.Number,
-						append(OssOption(params, nil), oss.WithContext(ctx))...)
+						partOpts...)
 					if uploadErr == nil {
 						break
 					}

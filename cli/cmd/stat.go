@@ -1,8 +1,8 @@
 package cmd
 
 import (
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/cli/internal/resolver"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/cli/internal/resolver"
 	"github.com/spf13/cobra"
 )
 

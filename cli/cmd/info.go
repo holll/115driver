@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/internal/accountinfo"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/internal/accountinfo"
 	"github.com/spf13/cobra"
 )
 

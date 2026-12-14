@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/cli/internal/resolver"
-	"github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/cheggaaa/pb/v3"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/cli/internal/resolver"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/cobra"
 )
 
@@ -385,13 +385,12 @@ func (p *folderUploadProgress) fileStart(name string, size int64) {
 		return
 	}
 	fmt.Printf("Uploading %s...\n", name)
-	if p.bar == nil && size > 0 {
-		p.bar = output.CreateProgressBar(size)
-		if p.bar != nil {
-			p.bar.SetTemplateString(`{{string . "stage" }} {{counters . }} {{bar . }} {{percent . }} {{speed . "%s/s" "? B/s" }}`)
-			p.bar.Set(pb.Bytes, true)
-			p.bar.Set("stage", "Computing SHA1")
-		}
+	if size > 0 {
+		p.bar = pb.New64(size)
+		p.bar.SetTemplateString(`{{string . "stage" }} {{counters . }} {{bar . }} {{percent . }} {{speed . "%s/s" "? B/s" }}`)
+		p.bar.Set(pb.Bytes, true)
+		p.bar.Set("stage", "Computing SHA1")
+		p.bar.Start()
 	}
 }
 
@@ -404,8 +403,7 @@ func (p *folderUploadProgress) hash(n int64) {
 }
 
 // parts switches from the SHA1 bar to the transfer progress bar (parts
-// uploaded out of total) and advances it. Off a terminal CreateProgressBar
-// returns nil and calls are no-ops.
+// uploaded out of total) and advances it. Both stages use the cached TTY check.
 func (p *folderUploadProgress) parts(current, total int) {
 	if jsonOutput || !p.terminal() {
 		return
@@ -415,12 +413,10 @@ func (p *folderUploadProgress) parts(current, total int) {
 		p.bar = nil
 	}
 	if p.bar == nil {
-		p.bar = output.CreateProgressBar(int64(total))
-		if p.bar == nil {
-			return
-		}
+		p.bar = pb.New64(int64(total))
 		p.bar.SetTemplateString(`{{string . "stage" }} {{counters . }} {{bar . }} {{percent . }} {{speed . }}`)
 		p.bar.Set("stage", "Uploading to 115")
+		p.bar.Start()
 	}
 	p.bar.SetCurrent(int64(current))
 }

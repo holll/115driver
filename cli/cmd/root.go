@@ -8,9 +8,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SheltonZhu/115driver/cli/internal/auth"
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/cli/internal/auth"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +26,21 @@ var (
 var version = "dev"
 
 var newCLIClient = driver.New
+
+func configuredClient(debug bool) (*driver.Pan115Client, error) {
+	opts := []driver.Option{driver.UA(driver.UA115Browser)}
+	if raw := os.Getenv("DRIVER115_PROXY"); raw != "" {
+		tr, err := driver.ProxyTransport(raw)
+		if err != nil {
+			return nil, &exitError{code: output.ExitArgs, msg: "DRIVER115_PROXY: " + err.Error()}
+		}
+		opts = append(opts, func(c *driver.Pan115Client) { c.Client.SetTransport(tr) })
+	}
+	if debug {
+		opts = append(opts, driver.WithDebug())
+	}
+	return newCLIClient(opts...), nil
+}
 
 var client *driver.Pan115Client
 var printer *output.Printer
@@ -57,11 +72,11 @@ var rootCmd = &cobra.Command{
 			return &exitError{code: output.ExitAuth, msg: err.Error()}
 		}
 
-		opts := []driver.Option{driver.UA(driver.UA115Browser)}
-		if debugMode {
-			opts = append(opts, driver.WithDebug())
+		client, err = configuredClient(debugMode)
+		if err != nil {
+			return err
 		}
-		client = newCLIClient(opts...).ImportCredential(cr)
+		client.ImportCredential(cr)
 
 		if _, err := client.GetUser(); err != nil {
 			var netErr net.Error

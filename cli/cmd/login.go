@@ -6,9 +6,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/SheltonZhu/115driver/cli/internal/auth"
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/cli/internal/auth"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/cobra"
 )
 
@@ -36,7 +36,11 @@ func loginWithCookie() error {
 		return &exitError{code: output.ExitArgs, msg: fmt.Sprintf("Invalid cookie: %v", err)}
 	}
 
-	c := driver.New(driver.UA(driver.UA115Browser)).ImportCredential(cr)
+	c, err := configuredClient(false)
+	if err != nil {
+		return err
+	}
+	c.ImportCredential(cr)
 	if err := c.LoginCheck(); err != nil {
 		return &exitError{code: output.ExitAuth, msg: fmt.Sprintf("Cookie validation failed: %v", err)}
 	}
@@ -57,7 +61,10 @@ func loginWithCookie() error {
 }
 
 func loginWithQRCode() error {
-	c := driver.New(driver.UA(driver.UA115Browser))
+	c, err := configuredClient(false)
+	if err != nil {
+		return err
+	}
 	session, err := c.QRCodeStart()
 	if err != nil {
 		return &exitError{code: output.ExitError, msg: fmt.Sprintf("Failed to start QR login: %v", err)}

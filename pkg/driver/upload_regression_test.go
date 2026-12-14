@@ -25,18 +25,9 @@ import (
 
 func TestProgressReaderReportsCumulativeBytes(t *testing.T) {
 	var progress []int64
-	r := &progressReader{r: strings.NewReader("abcdefghij"), onProgress: func(n int64) {
-		progress = append(progress, n)
-	}}
-	buf := make([]byte, 3)
-	for {
-		_, err := r.Read(buf)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+	l := &partProgress{mu: new(sync.Mutex), total: new(int64), report: func(n int64) { progress = append(progress, n) }}
+	for _, n := range []int64{3, 6, 3, 6, 9, 10} {
+		l.ProgressChanged(&oss.ProgressEvent{EventType: oss.TransferDataEvent, ConsumedBytes: n})
 	}
 	if want := []int64{3, 6, 9, 10}; !reflect.DeepEqual(progress, want) {
 		t.Fatalf("progress=%v, want %v", progress, want)

@@ -3,7 +3,7 @@ package accountinfo
 import (
 	"encoding/json"
 
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/pkg/driver"
 )
 
 type AccountInfo struct {

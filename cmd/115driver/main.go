@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/SheltonZhu/115driver/cli/cmd"
+	"github.com/holll/115driver/cli/cmd"
 )
 
 func main() {

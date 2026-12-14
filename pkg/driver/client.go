@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,6 +28,8 @@ type Pan115Client struct {
 	UploadMetaInfo    *UploadMetaInfo
 	UseInternalUpload bool
 	uaHandlingDone    bool
+	uploadCtx         context.Context
+	uploadProgress    func(int64)
 
 	// ossTokenMu guards the cached OSS STS token so GetOSSToken can serve
 	// concurrent uploads without hammering the token endpoint.
@@ -38,7 +41,7 @@ type Pan115Client struct {
 // New creates Client with customized options.
 func New(opts ...Option) *Pan115Client {
 	c := &Pan115Client{
-		Client: resty.New(),
+		Client: resty.New(), uploadCtx: context.Background(),
 	}
 
 	c.applyEmptyUAHandling()
@@ -179,7 +182,12 @@ func (c *Pan115Client) EnableTrace() *Pan115Client {
 }
 
 func (c *Pan115Client) SetProxy(proxy string) *Pan115Client {
-	c.Client.SetProxy(proxy)
+	t, err := ProxyTransport(proxy)
+	if err != nil {
+		c.Client.SetTransport(invalidProxy{})
+	} else {
+		c.Client.SetTransport(t)
+	}
 	return c
 }
 

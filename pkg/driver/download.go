@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	crypto "github.com/SheltonZhu/115driver/pkg/crypto/m115"
 	"github.com/go-resty/resty/v2"
+	crypto "github.com/holll/115driver/pkg/crypto/m115"
 )
 
 type FileDownloadUrl struct {
@@ -43,6 +43,16 @@ type DownloadInfo struct {
 	PickCode string          `json:"pick_code"`
 	Url      FileDownloadUrl `json:"url"`
 	Header   http.Header
+	client   *http.Client
+}
+
+// HTTPClient returns an independent client for streaming this link via the
+// transport used to obtain it. Callers may set their own transfer timeout.
+func (info *DownloadInfo) HTTPClient() *http.Client {
+	if info.client == nil {
+		return &http.Client{Transport: http.DefaultClient.Transport, Timeout: http.DefaultClient.Timeout, CheckRedirect: http.DefaultClient.CheckRedirect}
+	}
+	return &http.Client{Transport: info.client.Transport, Timeout: info.client.Timeout, CheckRedirect: info.client.CheckRedirect}
 }
 
 // Get Download file from download info url
@@ -52,7 +62,7 @@ func (info *DownloadInfo) Get() (io.ReadSeeker, error) {
 		return nil, err
 	}
 	req.Header = info.Header.Clone()
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := info.HTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +115,7 @@ func (c *Pan115Client) DownloadWithUA(pickCode, ua string) (*DownloadInfo, error
 		if info.FileSize < 0 {
 			return nil, ErrDownloadEmpty
 		}
+		info.client = c.transferClient()
 		info.Header = buildDownloadHeaders(sentRequestHeaders(resp), resp.Cookies())
 		return info, nil
 	}
@@ -145,7 +156,7 @@ func (c *Pan115Client) DownloadWithUAByAndroidAPI(pickCode string, ua string) (*
 		return nil, err
 	}
 
-	info := DownloadInfo{
+	info := DownloadInfo{client: c.transferClient(),
 		Url: FileDownloadUrl{
 			Url: infoResp.URL,
 		},

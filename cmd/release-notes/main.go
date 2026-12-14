@@ -8,10 +8,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/SheltonZhu/115driver/internal/releasenotes"
+	"github.com/holll/115driver/internal/releasenotes"
 )
 
-const defaultRepositoryURL = "https://github.com/SheltonZhu/115driver"
+const defaultRepositoryURL = "https://github.com/holll/115driver"
 
 func main() {
 	var (

@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/SheltonZhu/115driver/mcp/server"
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/mcp/server"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/viper"
 )
 
@@ -23,7 +23,7 @@ var (
 	profile   = flag.String("profile", "", "Config profile name (default 'main')")
 	configDir = flag.String("config", "", "Config file path (default ~/.115driver/config.toml)")
 
-	localRoot = flag.String("local-root", "", "allow MCP local file tools to read/write only under this directory")
+	localRoot         = flag.String("local-root", "", "allow MCP local file tools to read/write only under this directory")
 	urlUploadMaxBytes = flag.Int64(
 		"url-upload-max-bytes",
 		2<<30,

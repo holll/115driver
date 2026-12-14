@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SheltonZhu/115driver/internal/accountinfo"
+	"github.com/holll/115driver/internal/accountinfo"
 	"github.com/stretchr/testify/assert"
 )
 

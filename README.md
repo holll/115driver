@@ -2,11 +2,13 @@
 
 A comprehensive Go library, CLI tool, and MCP server for [115 cloud storage](https://115.com). It provides a full-featured driver for 115.com's API, supporting login, file operations, upload/download, offline downloads, and more.
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/SheltonZhu/115driver)](https://goreportcard.com/report/github.com/SheltonZhu/115driver)
-[![Release](https://img.shields.io/github/release/SheltonZhu/115driver)](https://github.com/SheltonZhu/115driver/releases)
-[![Go Reference](https://pkg.go.dev/badge/github.com/SheltonZhu/115driver/v4.svg)](https://pkg.go.dev/github.com/SheltonZhu/115driver)
+[![Go Report Card](https://goreportcard.com/badge/github.com/holll/115driver)](https://goreportcard.com/report/github.com/holll/115driver)
+[![Release](https://img.shields.io/github/release/holll/115driver)](https://github.com/holll/115driver/releases)
+[![Go Reference](https://pkg.go.dev/badge/github.com/holll/115driver.svg)](https://pkg.go.dev/github.com/holll/115driver)
 [![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8?logo=go)](https://go.dev/)
-[![License](https://img.shields.io/:License-MIT-orange.svg)](https://raw.githubusercontent.com/SheltonZhu/115driver/main/LICENSE)
+[![License](https://img.shields.io/:License-MIT-orange.svg)](https://raw.githubusercontent.com/holll/115driver/main/LICENSE)
+
+> This fork of [SheltonZhu/115driver](https://github.com/SheltonZhu/115driver) publishes an independent Go module starting at **v1.4.0**. Import `github.com/holll/115driver/pkg/driver` throughout your application. Older tags use the upstream module path. Existing CLI commands are unchanged.
 
 ## Table of Contents
 
@@ -40,7 +42,7 @@ A comprehensive Go library, CLI tool, and MCP server for [115 cloud storage](htt
 ## Installation
 
 ```bash
-go get github.com/SheltonZhu/115driver
+go get github.com/holll/115driver/pkg/driver@v1.4.0
 ```
 
 ## Quick Start
@@ -51,7 +53,7 @@ go get github.com/SheltonZhu/115driver
 package main
 
 import (
-    "github.com/SheltonZhu/115driver/pkg/driver"
+    "github.com/holll/115driver/pkg/driver"
     "log"
 )
 
@@ -178,7 +180,7 @@ taskIDs, err := client.AddOfflineTaskURIs(
 ### Install
 
 ```bash
-go install github.com/SheltonZhu/115driver/cmd/115driver@latest
+go install github.com/holll/115driver/cmd/115driver@latest
 ```
 
 ### Authentication
@@ -206,6 +208,19 @@ Credentials are stored in `~/.115driver/config.toml` and support multiple profil
 3. Config file (`~/.115driver/config.toml`)
 
 Additional env vars: `DRIVER115_CONFIG` (config path), `DRIVER115_PROFILE` (profile name).
+
+### Proxy and SDK transfers
+
+```bash
+# Build this checkout or use a v1.4.0+ release.
+go build -o 115driver ./cmd/115driver
+DRIVER115_PROXY=http://127.0.0.1:7890 ./115driver ls /
+DRIVER115_PROXY=direct ./115driver info
+```
+
+Set `DRIVER115_PROXY` to `http://`, `https://`, `socks5://` or `socks5h://` plus a host and port (optional URL-encoded user info); `direct` ignores environment proxies. Unset preserves system defaults. This applies to both login methods, API requests, downloads and OSS uploads. Invalid configuration fails closed. Use only trusted proxies and keep credentials out of logs and shell history.
+
+Go SDK: `driver.WithClient(&http.Client{Transport: rt})` shares transport with QR, API, CDN and HTTPS OSS requests without sharing the API cookie jar with OSS. `driver.ProxyTransport(raw)` validates proxy settings. `DownloadWithUA` returns a temporary URL and headers; `info.HTTPClient()` provides its transport with a separate transfer timeout. Never log these links or forward account cookies to a CDN. For an operation-scoped upload client use `driver.WithUpload(ctx, func(n int64) { ... })` to receive cumulative payload bytes, excluding digest reads and duplicate bytes on part retries. Rapid uploads may finish without a body transfer. Do not treat transmitted bytes as confirmation of remote success.
 
 ### Commands
 
@@ -293,13 +308,13 @@ echo 'source <(115driver completion zsh)' >> ~/.zshrc
 **Option 1: go install**
 
 ```bash
-go install github.com/SheltonZhu/115driver/mcp@latest
+go install github.com/holll/115driver/mcp@latest
 ```
 
 **Option 2: build from source**
 
 ```bash
-git clone https://github.com/SheltonZhu/115driver.git
+git clone https://github.com/holll/115driver.git
 cd 115driver
 go build -o 115driver-mcp-server ./mcp/
 ```
@@ -372,7 +387,7 @@ Add to your `claude_desktop_config.json`:
 
 ## API Reference
 
-For detailed API documentation, visit [pkg.go.dev](https://pkg.go.dev/github.com/SheltonZhu/115driver).
+For detailed API documentation, visit [pkg.go.dev](https://pkg.go.dev/github.com/holll/115driver).
 
 ## Troubleshooting
 

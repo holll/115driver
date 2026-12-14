@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -79,12 +79,12 @@ func (st *SearchTools) search(ctx context.Context, req *mcp.CallToolRequest, arg
 	}
 
 	response := map[string]interface{}{
-		"count": result.Count,
-		"files": files,
-		"offset": result.Offset,
+		"count":     result.Count,
+		"files":     files,
+		"offset":    result.Offset,
 		"page_size": result.PageSize,
-		"order": result.Order,
-		"is_asc": result.IsAsc,
+		"order":     result.Order,
+		"is_asc":    result.IsAsc,
 	}
 
 	responseJSON, err := json.Marshal(response)

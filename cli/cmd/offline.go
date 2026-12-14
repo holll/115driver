@@ -3,10 +3,10 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/SheltonZhu/115driver/cli/internal/auth"
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/cli/internal/resolver"
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/cli/internal/auth"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/cli/internal/resolver"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/cobra"
 )
 

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SheltonZhu/115driver/cli/internal/output"
-	"github.com/SheltonZhu/115driver/cli/internal/resolver"
-	"github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/cheggaaa/pb/v3"
+	"github.com/holll/115driver/cli/internal/output"
+	"github.com/holll/115driver/cli/internal/resolver"
+	"github.com/holll/115driver/pkg/driver"
 	"github.com/spf13/cobra"
 )
 
@@ -196,7 +196,9 @@ func downloadFile(dlInfo *driver.DownloadInfo, localPath string) error {
 		}
 	}
 
-	resp, err := newDownloadHTTPClient(downloadTimeout).Do(req)
+	hc := newDownloadHTTPClient(downloadTimeout)
+	hc.Transport = dlInfo.HTTPClient().Transport
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("download request: %w", err)
 	}

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/go-resty/resty/v2"
@@ -15,6 +16,7 @@ type QRCodeSession struct {
 	Sign          string `json:"sign"`
 	Time          int64  `json:"time"`
 	UID           string `json:"uid"`
+	client        *http.Client
 }
 
 // QRCode get QRCode matrix or image.
@@ -24,7 +26,14 @@ func (s *QRCodeSession) QRCode() ([]byte, error) {
 
 // QRCodeByApi get QRCode matrix or image by api.
 func (s *QRCodeSession) QRCodeByApi() ([]byte, error) {
-	resp, err := resty.New().R().Get(fmt.Sprintf(ApiQrcodeImage, s.UID))
+	c := s.client
+	if c == nil {
+		c = &http.Client{}
+	}
+	resp, err := resty.NewWithClient(c).R().Get(fmt.Sprintf(ApiQrcodeImage, s.UID))
+	if err != nil {
+		return nil, err
+	}
 	return resp.Body(), err
 }
 
@@ -39,6 +48,8 @@ func (c *Pan115Client) QRCodeStart() (*QRCodeSession, error) {
 	if err = CheckErr(err, &result, resp); err != nil {
 		return nil, err
 	}
+	result.Data.client = c.transferClient()
+	result.Data.client.Timeout = c.Client.GetClient().Timeout
 	return &result.Data, nil
 }
 

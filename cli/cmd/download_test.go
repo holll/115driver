@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/holll/115driver/pkg/driver"
 )
 
 func TestResolveDownloadTargetPath_UsesExplicitFilePath(t *testing.T) {
